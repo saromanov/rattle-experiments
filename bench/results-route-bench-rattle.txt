@@ -1,0 +1,3 @@
+ns_per_match=128.19 matches=1000000 checksum=15312500
+ns_per_match=114.36 matches=1000000 checksum=15312500
+ns_per_match=114.92 matches=1000000 checksum=15312500

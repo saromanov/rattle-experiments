@@ -1,0 +1,1270 @@
+#![dialect(Rust)]
+
+mod router;
+
+use router::{Match, Redir, Router, K_MATCHED, K_METHOD_NOT_ALLOWED, K_NOT_FOUND, K_REDIRECT, M_DELETE, M_GET, M_HEAD, M_OPTIONS, M_PATCH, M_POST, M_PUT, eq_bytes};
+use std::io::{self, Read, Write};
+use std::net::{TcpListener, TcpStream};
+use std::str;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::thread;
+use std::time::{Duration, Instant};
+
+const MAX_HEADER: usize = 65536;
+const MAX_BODY: usize = 1048576;
+const MAX_CONN: usize = 4096;
+
+static ACTIVE: AtomicUsize = AtomicUsize::new(0);
+
+struct ParsedHead {
+    method_start: usize,
+    method_end: usize,
+    path_start: usize,
+    path_end: usize,
+    query_start: usize,
+    query_end: usize,
+    content_length: usize,
+    chunked: bool,
+    expect_continue: bool,
+    close: bool,
+}
+
+fn find_crlf(buf: &[u8], start: usize) -> Option<usize> {
+    let mut i = start;
+    while i + 1 < buf.len() {
+        if buf[i] == b'\r' && buf[i + 1] == b'\n' {
+            return Some(i);
+        }
+        i += 1;
+    }
+    None
+}
+
+fn find_header_end_from(buf: &[u8], start: usize) -> Option<usize> {
+    let mut i = start;
+    while i + 3 < buf.len() {
+        if buf[i] == b'\r' && buf[i + 1] == b'\n' && buf[i + 2] == b'\r' && buf[i + 3] == b'\n' {
+            return Some(i + 4);
+        }
+        i += 1;
+    }
+    None
+}
+
+fn request_expired(start: &Instant) -> bool {
+    start.elapsed() > Duration::from_secs(30)
+}
+
+fn is_head_prefix(buf: &[u8]) -> bool {
+    buf.len() >= 5 && eq_bytes(&buf[..5], b"HEAD ")
+}
+
+fn has_encoded_slash(src: &[u8]) -> bool {
+    let mut i = 0usize;
+    while i + 2 < src.len() {
+        if src[i] == b'%' && src[i + 1] == b'2' && (src[i + 2] == b'f' || src[i + 2] == b'F') {
+            return true;
+        }
+        i += 1;
+    }
+    false
+}
+
+fn is_location_safe(b: u8) -> bool {
+    if (b >= b'A' && b <= b'Z') || (b >= b'a' && b <= b'z') || (b >= b'0' && b <= b'9') {
+        return true;
+    }
+    b == b'-' || b == b'.' || b == b'_' || b == b'~' || b == b'/' || b == b':' || b == b'@'
+        || b == b'!' || b == b'$' || b == b'&' || b == b'\'' || b == b'(' || b == b')'
+        || b == b'*' || b == b'+' || b == b',' || b == b';' || b == b'='
+}
+
+fn append_location_path(dst: &mut Vec<u8>, src: &[u8]) {
+    let hex = b"0123456789ABCDEF";
+    let mut i = 0usize;
+    while i < src.len() {
+        let b = src[i];
+        if is_location_safe(b) {
+            dst.push(b);
+        } else {
+            dst.push(b'%');
+            dst.push(hex[(b >> 4) as usize]);
+            dst.push(hex[(b & 15) as usize]);
+        }
+        i += 1;
+    }
+}
+
+fn eq_ci(a: &[u8], b: &[u8]) -> bool {
+    if a.len() != b.len() {
+        return false;
+    }
+    let mut i = 0usize;
+    while i < a.len() {
+        let mut x = a[i];
+        let mut y = b[i];
+        if x >= b'A' && x <= b'Z' {
+            x += 32;
+        }
+        if y >= b'A' && y <= b'Z' {
+            y += 32;
+        }
+        if x != y {
+            return false;
+        }
+        i += 1;
+    }
+    true
+}
+
+fn header_has_token(value: &[u8], token: &[u8]) -> bool {
+    let mut i = 0usize;
+    while i < value.len() {
+        while i < value.len() && (value[i] == b' ' || value[i] == b'\t' || value[i] == b',') {
+            i += 1;
+        }
+        let start = i;
+        while i < value.len() && value[i] != b',' {
+            i += 1;
+        }
+        let mut end = i;
+        while end > start && (value[end - 1] == b' ' || value[end - 1] == b'\t') {
+            end -= 1;
+        }
+        if end > start && eq_ci(&value[start..end], token) {
+            return true;
+        }
+        if i < value.len() && value[i] == b',' {
+            i += 1;
+        }
+    }
+    false
+}
+
+fn is_token_byte(b: u8) -> bool {
+    if b >= b'A' && b <= b'Z' {
+        return true;
+    }
+    if b >= b'a' && b <= b'z' {
+        return true;
+    }
+    if b >= b'0' && b <= b'9' {
+        return true;
+    }
+    b == b'!' || b == b'#' || b == b'$' || b == b'%' || b == b'&' || b == b'\'' || b == b'*' || b == b'+' || b == b'-' || b == b'.' || b == b'^' || b == b'_' || b == b'`' || b == b'|' || b == b'~'
+}
+
+fn parse_head(buf: &[u8], head_end: usize) -> Result<ParsedHead, u16> {
+    let line_end = match find_crlf(buf, 0) {
+        Some(e) => e,
+        None => return Err(400),
+    };
+    if line_end >= head_end {
+        return Err(400);
+    }
+    let mut sp1 = 0usize;
+    while sp1 < line_end && buf[sp1] != b' ' {
+        sp1 += 1;
+    }
+    if sp1 == 0 || sp1 >= line_end {
+        return Err(400);
+    }
+    let mut m = 0usize;
+    while m < sp1 {
+        let b = buf[m];
+        if b < b'A' || b > b'Z' {
+            return Err(400);
+        }
+        m += 1;
+    }
+    let mut sp2 = sp1 + 1;
+    while sp2 < line_end && buf[sp2] != b' ' {
+        sp2 += 1;
+    }
+    if sp2 >= line_end {
+        return Err(400);
+    }
+    let ts = sp1 + 1;
+    let te = sp2;
+    if ts >= te || buf[ts] != b'/' {
+        return Err(400);
+    }
+    let mut t = ts;
+    while t < te {
+        let b = buf[t];
+        if b <= 0x20 || b >= 0x7f {
+            return Err(400);
+        }
+        t += 1;
+    }
+    let vs = sp2 + 1;
+    let version = &buf[vs..line_end];
+    let mut http10 = false;
+    if eq_bytes(version, b"HTTP/1.1") {
+        http10 = false;
+    } else if eq_bytes(version, b"HTTP/1.0") {
+        http10 = true;
+    } else {
+        return Err(400);
+    }
+    let mut path_end = te;
+    let mut query_start = te;
+    let mut q = ts;
+    while q < te {
+        if buf[q] == b'?' {
+            path_end = q;
+            query_start = q + 1;
+            break;
+        }
+        q += 1;
+    }
+    if path_end == ts {
+        return Err(400);
+    }
+
+    let mut content_length = 0usize;
+    let mut has_cl = false;
+    let mut has_te = false;
+    let mut chunked = false;
+    let mut expect_continue = false;
+    let mut host_count = 0usize;
+    let mut close_tok = false;
+    let mut keep_tok = false;
+    let mut pos = line_end + 2;
+    while pos < head_end {
+        let e = match find_crlf(buf, pos) {
+            Some(x) => x,
+            None => return Err(400),
+        };
+        if e == pos {
+            break;
+        }
+        if buf[pos] == b' ' || buf[pos] == b'\t' {
+            return Err(400);
+        }
+        let mut colon = pos;
+        while colon < e && buf[colon] != b':' {
+            colon += 1;
+        }
+        if colon == pos || colon >= e {
+            return Err(400);
+        }
+        let mut n = pos;
+        while n < colon {
+            if !is_token_byte(buf[n]) {
+                return Err(400);
+            }
+            n += 1;
+        }
+        let name = &buf[pos..colon];
+        let mut vs2 = colon + 1;
+        let mut ve2 = e;
+        while vs2 < ve2 && (buf[vs2] == b' ' || buf[vs2] == b'\t') {
+            vs2 += 1;
+        }
+        while ve2 > vs2 && (buf[ve2 - 1] == b' ' || buf[ve2 - 1] == b'\t') {
+            ve2 -= 1;
+        }
+        let mut v = vs2;
+        while v < ve2 {
+            let b = buf[v];
+            if (b < 0x20 && b != b'\t') || b == 0x7f {
+                return Err(400);
+            }
+            v += 1;
+        }
+        let value = &buf[vs2..ve2];
+        if eq_ci(name, b"content-length") {
+            if has_cl || value.len() == 0 {
+                return Err(400);
+            }
+            let mut cl = 0usize;
+            let mut i = 0usize;
+            while i < value.len() {
+                let c = value[i];
+                if c < b'0' || c > b'9' {
+                    return Err(400);
+                }
+                if i >= 10 {
+                    return Err(413);
+                }
+                cl = cl * 10 + (c - b'0') as usize;
+                if cl > MAX_BODY {
+                    return Err(413);
+                }
+                i += 1;
+            }
+            has_cl = true;
+            content_length = cl;
+        } else if eq_ci(name, b"transfer-encoding") {
+            if has_te {
+                return Err(400);
+            }
+            has_te = true;
+            if !eq_ci(value, b"chunked") {
+                return Err(400);
+            }
+            chunked = true;
+        } else if eq_ci(name, b"host") {
+            host_count += 1;
+            if host_count > 1 || value.len() == 0 {
+                return Err(400);
+            }
+        } else if eq_ci(name, b"expect") {
+            if !eq_ci(value, b"100-continue") {
+                return Err(417);
+            }
+            expect_continue = true;
+        } else if eq_ci(name, b"connection") {
+            if header_has_token(value, b"close") {
+                close_tok = true;
+            }
+            if header_has_token(value, b"keep-alive") {
+                keep_tok = true;
+            }
+        }
+        pos = e + 2;
+    }
+    if has_te && has_cl {
+        return Err(400);
+    }
+    if !http10 && host_count == 0 {
+        return Err(400);
+    }
+    let mut close = close_tok;
+    if http10 && !keep_tok {
+        close = true;
+    }
+    if chunked {
+        content_length = 0;
+    }
+    Ok(ParsedHead {
+        method_start: 0,
+        method_end: sp1,
+        path_start: ts,
+        path_end: path_end,
+        query_start: query_start,
+        query_end: te,
+        content_length: content_length,
+        chunked: chunked,
+        expect_continue: expect_continue,
+        close: close,
+    })
+}
+
+fn read_more(stream: &mut TcpStream, buf: &mut Vec<u8>, tmp: &mut [u8]) -> io::Result<usize> {
+    let n = stream.read(tmp)?;
+    if n > 0 {
+        buf.extend_from_slice(&tmp[..n]);
+    }
+    Ok(n)
+}
+
+fn consume_chunked(stream: &mut TcpStream, buf: &mut Vec<u8>, start: usize, tmp: &mut [u8], req_start: &Instant) -> Result<usize, u16> {
+    let mut pos = start;
+    let mut total = 0usize;
+    loop {
+        let crlf = loop {
+            if let Some(e) = find_crlf(buf, pos) {
+                break e;
+            }
+            if buf.len() - pos > 4096 {
+                return Err(400);
+            }
+            if request_expired(req_start) {
+                return Err(408);
+            }
+            let n = match read_more(stream, buf, tmp) {
+                Ok(x) => x,
+                Err(_) => return Err(400),
+            };
+            if request_expired(req_start) {
+                return Err(408);
+            }
+            if n == 0 {
+                return Err(400);
+            }
+        };
+        let line_len = crlf - pos;
+        if line_len == 0 {
+            return Err(400);
+        }
+        let mut size = 0usize;
+        let mut j = 0usize;
+        let mut digits = 0usize;
+        let mut bad = false;
+        let mut too_big = false;
+        while j < line_len {
+            let c = buf[pos + j];
+            if c == b';' {
+                break;
+            }
+            let d: usize = if c >= b'0' && c <= b'9' {
+                (c - b'0') as usize
+            } else if c >= b'a' && c <= b'f' {
+                (c - b'a' + 10) as usize
+            } else if c >= b'A' && c <= b'F' {
+                (c - b'A' + 10) as usize
+            } else {
+                bad = true;
+                break;
+            };
+            digits += 1;
+            if digits > 10 || size > (MAX_BODY - d) / 16 {
+                too_big = true;
+                break;
+            }
+            size = size * 16 + d;
+            if size > MAX_BODY {
+                too_big = true;
+                break;
+            }
+            j += 1;
+        }
+        if too_big {
+            return Err(413);
+        }
+        if bad || digits == 0 {
+            return Err(400);
+        }
+        if j < line_len {
+            if buf[pos + j] != b';' {
+                return Err(400);
+            }
+            let mut k = j + 1;
+            while k < line_len {
+                let b = buf[pos + k];
+                if b < 0x20 || b == 0x7f {
+                    return Err(400);
+                }
+                k += 1;
+            }
+        }
+        let data_start = crlf + 2;
+        if size == 0 {
+            let mut p = data_start;
+            loop {
+                let mut scan = p;
+                let e = loop {
+                    if let Some(x) = find_crlf(buf, scan) {
+                        break x;
+                    }
+                    scan = if buf.len() > p { buf.len() - 1 } else { p };
+                    if buf.len() - p > 65536 {
+                        return Err(400);
+                    }
+                    if request_expired(req_start) {
+                        return Err(408);
+                    }
+                    let n = match read_more(stream, buf, tmp) {
+                        Ok(x) => x,
+                        Err(_) => return Err(400),
+                    };
+                    if request_expired(req_start) {
+                        return Err(408);
+                    }
+                    if n == 0 {
+                        return Err(400);
+                    }
+                };
+                if e == p {
+                    return Ok(e + 2);
+                }
+                if e - data_start > 65536 {
+                    return Err(400);
+                }
+                p = e + 2;
+            }
+        }
+        if size > MAX_BODY - total {
+            return Err(413);
+        }
+        total += size;
+        let need = data_start + size + 2;
+        while buf.len() < need {
+            if request_expired(req_start) {
+                return Err(408);
+            }
+            let n = match read_more(stream, buf, tmp) {
+                Ok(x) => x,
+                Err(_) => return Err(400),
+            };
+            if request_expired(req_start) {
+                return Err(408);
+            }
+            if n == 0 {
+                return Err(400);
+            }
+        }
+        if buf[data_start + size] != b'\r' || buf[data_start + size + 1] != b'\n' {
+            return Err(400);
+        }
+        pos = need;
+    }
+}
+
+fn push_usize(dst: &mut Vec<u8>, mut v: usize) {
+    if v == 0 {
+        dst.push(b'0');
+        return;
+    }
+    let mut tmp = [0u8; 24];
+    let mut n = 0usize;
+    while v > 0 {
+        tmp[n] = b'0' + (v % 10) as u8;
+        v /= 10;
+        n += 1;
+    }
+    while n > 0 {
+        n -= 1;
+        dst.push(tmp[n]);
+    }
+}
+
+fn append_json_escaped(dst: &mut Vec<u8>, src: &[u8]) {
+    let hex = b"0123456789abcdef";
+    let mut i = 0usize;
+    while i < src.len() {
+        let b = src[i];
+        if b == b'"' {
+            dst.extend_from_slice(b"\\\"");
+        } else if b == b'\\' {
+            dst.extend_from_slice(b"\\\\");
+        } else if b < 0x20 {
+            dst.extend_from_slice(b"\\u00");
+            dst.push(hex[(b >> 4) as usize]);
+            dst.push(hex[(b & 15) as usize]);
+        } else {
+            dst.push(b);
+        }
+        i += 1;
+    }
+}
+
+fn has_byte(src: &[u8], target: u8) -> bool {
+    let mut i = 0usize;
+    while i < src.len() {
+        if src[i] == target {
+            return true;
+        }
+        i += 1;
+    }
+    false
+}
+
+fn hex_val(b: u8) -> Option<u8> {
+    if b >= b'0' && b <= b'9' {
+        return Some(b - b'0');
+    }
+    if b >= b'a' && b <= b'f' {
+        return Some(b - b'a' + 10);
+    }
+    if b >= b'A' && b <= b'F' {
+        return Some(b - b'A' + 10);
+    }
+    None
+}
+
+fn decode_path(src: &[u8], out: &mut Vec<u8>) -> bool {
+    out.clear();
+    let mut i = 0usize;
+    while i < src.len() {
+        let b = src[i];
+        if b == b'%' {
+            if i + 2 >= src.len() {
+                return false;
+            }
+            let hv = match hex_val(src[i + 1]) {
+                Some(x) => x,
+                None => return false,
+            };
+            let lv = match hex_val(src[i + 2]) {
+                Some(x) => x,
+                None => return false,
+            };
+            out.push((hv << 4) | lv);
+            i += 3;
+        } else {
+            out.push(b);
+            i += 1;
+        }
+    }
+    let mut k = 0usize;
+    while k < out.len() {
+        let b = out[k];
+        if b < 0x20 || b == 0x7f {
+            return false;
+        }
+        k += 1;
+    }
+    if let Err(_) = str::from_utf8(&out[..]) {
+        return false;
+    }
+    true
+}
+
+fn append_param_json(dst: &mut Vec<u8>, path: &[u8], m: &Match, idx: usize) {
+    let s = m.starts[idx];
+    let e = m.ends[idx];
+    append_json_escaped(dst, &path[s..e]);
+}
+
+fn append_param_text(dst: &mut Vec<u8>, path: &[u8], m: &Match, idx: usize) {
+    let s = m.starts[idx];
+    let e = m.ends[idx];
+    dst.extend_from_slice(&path[s..e]);
+}
+
+fn build_body(handler: i32, path: &[u8], m: &Match, body: &mut Vec<u8>) -> (&'static str, &'static str) {
+    body.clear();
+    match handler {
+        1 => {
+            body.extend_from_slice(b"ok");
+            ("200 OK", "text/plain")
+        }
+        2 => {
+            body.extend_from_slice(b"{\"users\":[]}");
+            ("200 OK", "application/json")
+        }
+        3 => {
+            body.extend_from_slice(b"{\"id\":\"1\",\"name\":\"alice\"}");
+            ("201 Created", "application/json")
+        }
+        4 => {
+            body.extend_from_slice(b"{\"id\":\"me\"}");
+            ("200 OK", "application/json")
+        }
+        5 => {
+            body.extend_from_slice(b"{\"id\":\"");
+            append_param_json(body, path, m, 0);
+            body.extend_from_slice(b"\"}");
+            ("200 OK", "application/json")
+        }
+        6 => {
+            body.extend_from_slice(b"{\"updated\":\"");
+            append_param_json(body, path, m, 0);
+            body.extend_from_slice(b"\"}");
+            ("200 OK", "application/json")
+        }
+        7 => {
+            body.extend_from_slice(b"{\"patched\":\"");
+            append_param_json(body, path, m, 0);
+            body.extend_from_slice(b"\"}");
+            ("200 OK", "application/json")
+        }
+        8 => ("204 No Content", ""),
+        9 => {
+            body.extend_from_slice(b"{\"user\":\"");
+            append_param_json(body, path, m, 0);
+            body.extend_from_slice(b"\",\"posts\":[]}");
+            ("200 OK", "application/json")
+        }
+        10 => {
+            body.extend_from_slice(b"{\"user\":\"");
+            append_param_json(body, path, m, 0);
+            body.extend_from_slice(b"\",\"post\":\"");
+            append_param_json(body, path, m, 1);
+            body.extend_from_slice(b"\"}");
+            ("200 OK", "application/json")
+        }
+        11 => {
+            body.extend_from_slice(b"{\"user\":\"");
+            append_param_json(body, path, m, 0);
+            body.extend_from_slice(b"\"}");
+            ("200 OK", "application/json")
+        }
+        12 => {
+            body.extend_from_slice(b"{\"posts\":[]}");
+            ("200 OK", "application/json")
+        }
+        13 => {
+            body.extend_from_slice(b"{\"id\":\"1\"}");
+            ("201 Created", "application/json")
+        }
+        14 => {
+            body.extend_from_slice(b"{\"id\":\"");
+            append_param_json(body, path, m, 0);
+            body.extend_from_slice(b"\"}");
+            ("200 OK", "application/json")
+        }
+        15 => {
+            body.extend_from_slice(b"{\"updated\":\"");
+            append_param_json(body, path, m, 0);
+            body.extend_from_slice(b"\"}");
+            ("200 OK", "application/json")
+        }
+        16 => ("204 No Content", ""),
+        17 => {
+            body.extend_from_slice(b"{\"post\":\"");
+            append_param_json(body, path, m, 0);
+            body.extend_from_slice(b"\",\"comments\":[]}");
+            ("200 OK", "application/json")
+        }
+        18 => {
+            body.extend_from_slice(b"{\"post\":\"");
+            append_param_json(body, path, m, 0);
+            body.extend_from_slice(b"\",\"id\":\"1\"}");
+            ("201 Created", "application/json")
+        }
+        19 => {
+            body.extend_from_slice(b"{\"id\":\"");
+            append_param_json(body, path, m, 0);
+            body.extend_from_slice(b"\"}");
+            ("200 OK", "application/json")
+        }
+        20 => {
+            body.extend_from_slice(b"{\"categories\":[]}");
+            ("200 OK", "application/json")
+        }
+        21 => {
+            body.extend_from_slice(b"{\"category\":\"");
+            append_param_json(body, path, m, 0);
+            body.extend_from_slice(b"\"}");
+            ("200 OK", "application/json")
+        }
+        22 => {
+            body.extend_from_slice(b"{\"category\":\"");
+            append_param_json(body, path, m, 0);
+            body.extend_from_slice(b"\",\"items\":[]}");
+            ("200 OK", "application/json")
+        }
+        23 => {
+            body.extend_from_slice(b"{\"results\":[]}");
+            ("200 OK", "application/json")
+        }
+        24 => {
+            body.extend_from_slice(b"static:");
+            append_param_text(body, path, m, 0);
+            ("200 OK", "text/plain")
+        }
+        25 => {
+            body.extend_from_slice(b"{\"id\":\"");
+            append_param_json(body, path, m, 0);
+            body.extend_from_slice(b"\",\"v\":2}");
+            ("200 OK", "application/json")
+        }
+        26 => {
+            body.extend_from_slice(b"{\"order\":\"");
+            append_param_json(body, path, m, 0);
+            body.extend_from_slice(b"\",\"item\":\"");
+            append_param_json(body, path, m, 1);
+            body.extend_from_slice(b"\"}");
+            ("200 OK", "application/json")
+        }
+        27 => {
+            body.extend_from_slice(b"{\"admin\":true}");
+            ("200 OK", "application/json")
+        }
+        28 => {
+            body.extend_from_slice(b"{\"users\":[]}");
+            ("200 OK", "application/json")
+        }
+        29 => {
+            body.extend_from_slice(b"{\"id\":\"1\"}");
+            ("201 Created", "application/json")
+        }
+        30 => {
+            body.extend_from_slice(b"{\"id\":\"");
+            append_param_json(body, path, m, 0);
+            body.extend_from_slice(b"\"}");
+            ("200 OK", "application/json")
+        }
+        31 => ("204 No Content", ""),
+        32 => {
+            body.extend_from_slice(b"{\"stats\":{}}");
+            ("200 OK", "application/json")
+        }
+        33 => {
+            body.extend_from_slice(b"{\"logs\":[]}");
+            ("200 OK", "application/json")
+        }
+        34 => {
+            body.extend_from_slice(b"metrics");
+            ("200 OK", "text/plain")
+        }
+        35 => {
+            body.extend_from_slice(b"{\"version\":\"1.0\"}");
+            ("200 OK", "application/json")
+        }
+        36 => {
+            body.extend_from_slice(b"{\"tags\":[]}");
+            ("200 OK", "application/json")
+        }
+        37 => {
+            body.extend_from_slice(b"{\"id\":\"");
+            append_param_json(body, path, m, 0);
+            body.extend_from_slice(b"\"}");
+            ("200 OK", "application/json")
+        }
+        38 => {
+            body.extend_from_slice(b"{\"notifications\":[]}");
+            ("200 OK", "application/json")
+        }
+        39 => {
+            body.extend_from_slice(b"{\"id\":\"");
+            append_param_json(body, path, m, 0);
+            body.extend_from_slice(b"\"}");
+            ("200 OK", "application/json")
+        }
+        40 => {
+            body.extend_from_slice(b"{\"id\":\"");
+            append_param_json(body, path, m, 0);
+            body.extend_from_slice(b"\"}");
+            ("200 OK", "application/json")
+        }
+        41 => {
+            body.extend_from_slice(b"{\"download\":\"");
+            append_param_json(body, path, m, 0);
+            body.extend_from_slice(b"\"}");
+            ("200 OK", "application/json")
+        }
+        42 => {
+            body.extend_from_slice(b"{\"feeds\":[]}");
+            ("200 OK", "application/json")
+        }
+        43 => {
+            body.extend_from_slice(b"{\"id\":\"");
+            append_param_json(body, path, m, 0);
+            body.extend_from_slice(b"\"}");
+            ("200 OK", "application/json")
+        }
+        44 => {
+            body.extend_from_slice(b"{\"teams\":[]}");
+            ("200 OK", "application/json")
+        }
+        45 => {
+            body.extend_from_slice(b"{\"team\":\"");
+            append_param_json(body, path, m, 0);
+            body.extend_from_slice(b"\",\"members\":[]}");
+            ("200 OK", "application/json")
+        }
+        46 => {
+            body.extend_from_slice(b"{\"org\":\"");
+            append_param_json(body, path, m, 0);
+            body.extend_from_slice(b"\",\"repo\":\"");
+            append_param_json(body, path, m, 1);
+            body.extend_from_slice(b"\"}");
+            ("200 OK", "application/json")
+        }
+        47 => {
+            body.extend_from_slice(b"{\"org\":\"");
+            append_param_json(body, path, m, 0);
+            body.extend_from_slice(b"\",\"repo\":\"");
+            append_param_json(body, path, m, 1);
+            body.extend_from_slice(b"\",\"issues\":[]}");
+            ("200 OK", "application/json")
+        }
+        48 => {
+            body.extend_from_slice(b"asset:");
+            append_param_text(body, path, m, 0);
+            ("200 OK", "text/plain")
+        }
+        _ => {
+            body.extend_from_slice(b"{\"error\":\"not found\"}");
+            ("404 Not Found", "application/json")
+        }
+    }
+}
+
+fn build_router() -> Router {
+    let mut r = Router::new();
+    r.add("GET", "/health", 1).unwrap();
+    r.add("GET", "/api/v1/users", 2).unwrap();
+    r.add("POST", "/api/v1/users", 3).unwrap();
+    r.add("GET", "/api/v1/users/me", 4).unwrap();
+    r.add("GET", "/api/v1/users/:id", 5).unwrap();
+    r.add("PUT", "/api/v1/users/:id", 6).unwrap();
+    r.add("PATCH", "/api/v1/users/:id", 7).unwrap();
+    r.add("DELETE", "/api/v1/users/:id", 8).unwrap();
+    r.add("GET", "/api/v1/users/:id/posts", 9).unwrap();
+    r.add("GET", "/api/v1/users/:id/posts/:post_id", 10).unwrap();
+    r.add("GET", "/api/v1/users/:id/settings", 11).unwrap();
+    r.add("GET", "/api/v1/posts", 12).unwrap();
+    r.add("POST", "/api/v1/posts", 13).unwrap();
+    r.add("GET", "/api/v1/posts/:id", 14).unwrap();
+    r.add("PUT", "/api/v1/posts/:id", 15).unwrap();
+    r.add("DELETE", "/api/v1/posts/:id", 16).unwrap();
+    r.add("GET", "/api/v1/posts/:id/comments", 17).unwrap();
+    r.add("POST", "/api/v1/posts/:id/comments", 18).unwrap();
+    r.add("GET", "/api/v1/comments/:id", 19).unwrap();
+    r.add("GET", "/api/v1/categories", 20).unwrap();
+    r.add("GET", "/api/v1/categories/:slug", 21).unwrap();
+    r.add("GET", "/api/v1/categories/:slug/items", 22).unwrap();
+    r.add("GET", "/api/v1/search", 23).unwrap();
+    r.add("GET", "/api/v1/static/*filepath", 24).unwrap();
+    r.add("GET", "/api/v2/users/:id", 25).unwrap();
+    r.add("GET", "/api/v2/orders/:order_id/items/:item_id", 26).unwrap();
+    r.add("GET", "/admin", 27).unwrap();
+    r.add("GET", "/admin/users", 28).unwrap();
+    r.add("POST", "/admin/users", 29).unwrap();
+    r.add("GET", "/admin/users/:id", 30).unwrap();
+    r.add("DELETE", "/admin/users/:id", 31).unwrap();
+    r.add("GET", "/admin/stats", 32).unwrap();
+    r.add("GET", "/admin/logs", 33).unwrap();
+    r.add("GET", "/metrics", 34).unwrap();
+    r.add("GET", "/version", 35).unwrap();
+    r.add("GET", "/api/v1/tags", 36).unwrap();
+    r.add("GET", "/api/v1/tags/:id", 37).unwrap();
+    r.add("GET", "/api/v1/notifications", 38).unwrap();
+    r.add("GET", "/api/v1/notifications/:id", 39).unwrap();
+    r.add("GET", "/api/v1/media/:id", 40).unwrap();
+    r.add("GET", "/api/v1/media/:id/download", 41).unwrap();
+    r.add("GET", "/api/v1/feeds", 42).unwrap();
+    r.add("GET", "/api/v1/feeds/:id", 43).unwrap();
+    r.add("GET", "/api/v1/teams", 44).unwrap();
+    r.add("GET", "/api/v1/teams/:id/members", 45).unwrap();
+    r.add("GET", "/api/v1/orgs/:org/repos/:repo", 46).unwrap();
+    r.add("GET", "/api/v1/orgs/:org/repos/:repo/issues", 47).unwrap();
+    r.add("GET", "/assets/*path", 48).unwrap();
+    r
+}
+
+fn write_allow(allow: u16, hdr: &mut Vec<u8>) {
+    hdr.extend_from_slice(b"Allow: ");
+    let mut first = true;
+    if allow & M_GET != 0 {
+        hdr.extend_from_slice(b"GET");
+        first = false;
+        hdr.extend_from_slice(b", HEAD");
+    }
+    if allow & M_POST != 0 {
+        if !first {
+            hdr.extend_from_slice(b", ");
+        }
+        hdr.extend_from_slice(b"POST");
+        first = false;
+    }
+    if allow & M_PUT != 0 {
+        if !first {
+            hdr.extend_from_slice(b", ");
+        }
+        hdr.extend_from_slice(b"PUT");
+        first = false;
+    }
+    if allow & M_PATCH != 0 {
+        if !first {
+            hdr.extend_from_slice(b", ");
+        }
+        hdr.extend_from_slice(b"PATCH");
+        first = false;
+    }
+    if allow & M_DELETE != 0 {
+        if !first {
+            hdr.extend_from_slice(b", ");
+        }
+        hdr.extend_from_slice(b"DELETE");
+        first = false;
+    }
+    if allow & M_HEAD != 0 && allow & M_GET == 0 {
+        if !first {
+            hdr.extend_from_slice(b", ");
+        }
+        hdr.extend_from_slice(b"HEAD");
+        first = false;
+    }
+    if !first {
+        hdr.extend_from_slice(b", ");
+    }
+    hdr.extend_from_slice(b"OPTIONS\r\n");
+}
+
+fn build_response(out: &mut Vec<u8>, status: &str, ctype: &str, body: &[u8], extra: &[u8], head_only: bool, close: bool, no_length: bool) {
+    out.clear();
+    out.extend_from_slice(b"HTTP/1.1 ");
+    out.extend_from_slice(status.as_bytes());
+    out.extend_from_slice(b"\r\nServer: rattle-router\r\nConnection: ");
+    if close {
+        out.extend_from_slice(b"close");
+    } else {
+        out.extend_from_slice(b"keep-alive");
+    }
+    out.extend_from_slice(b"\r\n");
+    if !no_length {
+        if ctype.len() > 0 {
+            out.extend_from_slice(b"Content-Type: ");
+            out.extend_from_slice(ctype.as_bytes());
+            out.extend_from_slice(b"\r\n");
+        }
+        out.extend_from_slice(b"Content-Length: ");
+        push_usize(out, body.len());
+        out.extend_from_slice(b"\r\n");
+    }
+    out.extend_from_slice(extra);
+    out.extend_from_slice(b"\r\n");
+    if !head_only && !no_length {
+        out.extend_from_slice(body);
+    }
+}
+
+fn send_error(stream: &mut TcpStream, out: &mut Vec<u8>, status: &str, code: u16, head_only: bool) -> io::Result<()> {
+    let body: &[u8] = if code == 413 {
+        b"{\"error\":\"payload too large\"}"
+    } else if code == 417 {
+        b"{\"error\":\"expectation failed\"}"
+    } else if code == 431 {
+        b"{\"error\":\"headers too large\"}"
+    } else {
+        b"{\"error\":\"bad request\"}"
+    };
+    build_response(out, status, "application/json", body, b"", head_only, true, false);
+    stream.write_all(&out[..])
+}
+
+fn serve(mut stream: TcpStream, router: Arc<Router>) -> io::Result<()> {
+    stream.set_read_timeout(Some(Duration::from_secs(30)))?;
+    stream.set_write_timeout(Some(Duration::from_secs(30)))?;
+    let mut buf: Vec<u8> = Vec::with_capacity(8192);
+    let mut tmp = [0u8; 8192];
+    let mut body: Vec<u8> = Vec::with_capacity(256);
+    let mut out: Vec<u8> = Vec::with_capacity(512);
+    let mut path_buf: Vec<u8> = Vec::with_capacity(256);
+    let mut hdr: Vec<u8> = Vec::with_capacity(192);
+    let mut scan_from = 0usize;
+    loop {
+        let req_start = Instant::now();
+        let head_end = loop {
+            if let Some(e) = find_header_end_from(&buf, scan_from) {
+                break e;
+            }
+            scan_from = if buf.len() >= 3 { buf.len() - 3 } else { 0 };
+            if buf.len() > MAX_HEADER {
+                send_error(&mut stream, &mut out, "431 Request Header Fields Too Large", 431, is_head_prefix(&buf))?;
+                return Ok(());
+            }
+            if request_expired(&req_start) {
+                return Ok(());
+            }
+            let n = stream.read(&mut tmp)?;
+            if n == 0 {
+                return Ok(());
+            }
+            if request_expired(&req_start) {
+                return Ok(());
+            }
+            buf.extend_from_slice(&tmp[..n]);
+        };
+        if head_end > MAX_HEADER {
+            send_error(&mut stream, &mut out, "431 Request Header Fields Too Large", 431, is_head_prefix(&buf))?;
+            return Ok(());
+        }
+        let parsed = match parse_head(&buf, head_end) {
+            Ok(p) => p,
+            Err(code) => {
+                let status = if code == 413 {
+                    "413 Payload Too Large"
+                } else if code == 417 {
+                    "417 Expectation Failed"
+                } else if code == 431 {
+                    "431 Request Header Fields Too Large"
+                } else {
+                    "400 Bad Request"
+                };
+                send_error(&mut stream, &mut out, status, code, is_head_prefix(&buf))?;
+                return Ok(());
+            }
+        };
+        let is_head = eq_bytes(&buf[parsed.method_start..parsed.method_end], b"HEAD");
+        if parsed.expect_continue && (parsed.chunked || parsed.content_length > 0) {
+            stream.write_all(b"HTTP/1.1 100 Continue\r\n\r\n")?;
+        }
+        let consumed: usize;
+        if parsed.chunked {
+            match consume_chunked(&mut stream, &mut buf, head_end, &mut tmp, &req_start) {
+                Ok(end) => consumed = end,
+                Err(code) => {
+                    if code == 408 {
+                        return Ok(());
+                    }
+                    let status = if code == 413 {
+                        "413 Payload Too Large"
+                    } else {
+                        "400 Bad Request"
+                    };
+                    send_error(&mut stream, &mut out, status, code, is_head)?;
+                    return Ok(());
+                }
+            }
+        } else {
+            let end = head_end + parsed.content_length;
+            while buf.len() < end {
+                if request_expired(&req_start) {
+                    return Ok(());
+                }
+                let n = stream.read(&mut tmp)?;
+                if n == 0 {
+                    return Ok(());
+                }
+                if request_expired(&req_start) {
+                    return Ok(());
+                }
+                buf.extend_from_slice(&tmp[..n]);
+            }
+            consumed = end;
+        }
+
+        let is_options = eq_bytes(&buf[parsed.method_start..parsed.method_end], b"OPTIONS");
+        let method_slice = if is_head {
+            &b"GET"[..]
+        } else {
+            &buf[parsed.method_start..parsed.method_end]
+        };
+        let raw_path = &buf[parsed.path_start..parsed.path_end];
+        if has_encoded_slash(raw_path) {
+            send_error(&mut stream, &mut out, "400 Bad Request", 400, is_head)?;
+            return Ok(());
+        }
+        let path: &[u8] = if has_byte(raw_path, b'%') {
+            if !decode_path(raw_path, &mut path_buf) {
+                send_error(&mut stream, &mut out, "400 Bad Request", 400, is_head)?;
+                return Ok(());
+            }
+            &path_buf[..]
+        } else {
+            raw_path
+        };
+        let query = &buf[parsed.query_start..parsed.query_end];
+        let m = router.match_path(method_slice, path);
+        hdr.clear();
+        let mut status = "404 Not Found";
+        let mut ctype = "application/json";
+        let mut no_length = false;
+        if m.kind == K_MATCHED {
+            let pair = build_body(m.handler, path, &m, &mut body);
+            status = pair.0;
+            ctype = pair.1;
+            if status == "204 No Content" {
+                no_length = true;
+            }
+        } else if m.kind == K_METHOD_NOT_ALLOWED {
+            if is_options {
+                write_allow(m.allow, &mut hdr);
+                body.clear();
+                status = "204 No Content";
+                ctype = "";
+                no_length = true;
+            } else {
+                write_allow(m.allow, &mut hdr);
+                body.clear();
+                body.extend_from_slice(b"{\"error\":\"method not allowed\"}");
+                status = "405 Method Not Allowed";
+                ctype = "application/json";
+            }
+        } else if m.kind == K_REDIRECT {
+            if is_head || eq_bytes(method_slice, b"GET") {
+                status = "301 Moved Permanently";
+            } else {
+                status = "308 Permanent Redirect";
+            }
+            ctype = "";
+            body.clear();
+            hdr.extend_from_slice(b"Location: ");
+            if let Redir::Path(rb) = &m.redir {
+                append_location_path(&mut hdr, &rb[..m.redir_len]);
+            }
+            if query.len() > 0 {
+                hdr.push(b'?');
+                hdr.extend_from_slice(query);
+            }
+            hdr.extend_from_slice(b"\r\n");
+        } else {
+            body.clear();
+            body.extend_from_slice(b"{\"error\":\"not found\"}");
+            status = "404 Not Found";
+            ctype = "application/json";
+        }
+        build_response(&mut out, status, ctype, &body[..], &hdr[..], is_head, parsed.close, no_length);
+        stream.write_all(&out[..])?;
+        if parsed.close {
+            return Ok(());
+        }
+        buf.drain(..consumed);
+        if buf.capacity() > 65536 {
+            if buf.len() == 0 {
+                buf = Vec::new();
+            } else {
+                let mut fresh: Vec<u8> = Vec::new();
+                fresh.extend_from_slice(&buf[..]);
+                buf = fresh;
+            }
+        }
+        scan_from = 0;
+    }
+}
+
+fn run_route_bench(iterations: usize) {
+    let router = build_router();
+    let paths: [&[u8]; 8] = [
+        b"/api/v1/users/42",
+        b"/api/v1/users/42/posts",
+        b"/api/v1/users/42/posts/7",
+        b"/api/v1/posts/99",
+        b"/api/v1/static/css/app.css",
+        b"/api/v1/categories/books/items",
+        b"/api/v1/users/me",
+        b"/api/v1/orgs/acme/repos/site/issues",
+    ];
+    let cycle: [usize; 16] = [0, 0, 0, 1, 1, 2, 2, 3, 3, 4, 4, 5, 5, 6, 6, 7];
+    let method: &[u8] = b"GET";
+    let start = Instant::now();
+    let mut checksum: usize = 0;
+    let mut i = 0usize;
+    while i < iterations {
+        let idx = cycle[i & 15];
+        let m = router.match_path(method, paths[idx]);
+        if m.kind == K_MATCHED {
+            checksum = checksum.wrapping_add(m.handler as usize);
+        } else {
+            checksum = checksum.wrapping_add(1000);
+        }
+        checksum = checksum.wrapping_add(m.count as usize);
+        i += 1;
+    }
+    let elapsed = start.elapsed().as_nanos();
+    let ns = elapsed as f64 / iterations as f64;
+    println!("ns_per_match={:.2} matches={} checksum={}", ns, iterations, checksum);
+}
+
+fn main() -> io::Result<()> {
+    let arg1 = std::env::args().nth(1);
+    let mut addr = String::from("127.0.0.1:18080");
+    if let Some(a) = arg1 {
+        if a.as_str() == "--route-bench" {
+            let mut iterations: usize = 100000;
+            let arg2 = std::env::args().nth(2);
+            if let Some(s) = arg2 {
+                if let Ok(v) = s.parse::<usize>() {
+                    iterations = v;
+                }
+            }
+            run_route_bench(iterations);
+            return Ok(());
+        }
+        addr = a;
+    }
+    let router = Arc::new(build_router());
+    let listener = TcpListener::bind(addr.as_str())?;
+    loop {
+        let (stream, _) = match listener.accept() {
+            Ok(x) => x,
+            Err(_) => {
+                thread::sleep(Duration::from_millis(10));
+                continue;
+            }
+        };
+        let cur = ACTIVE.fetch_add(1, Ordering::SeqCst);
+        if cur >= MAX_CONN {
+            ACTIVE.fetch_sub(1, Ordering::SeqCst);
+            continue;
+        }
+        let _ = stream.set_nodelay(true);
+        let r = router.clone();
+        let spawned = thread::Builder::new().spawn(move || {
+            let _ = serve(stream, r);
+            ACTIVE.fetch_sub(1, Ordering::SeqCst);
+        });
+        if let Err(_) = spawned {
+            ACTIVE.fetch_sub(1, Ordering::SeqCst);
+        }
+    }
+}

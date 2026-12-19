@@ -1,0 +1,640 @@
+pub const M_GET: u16 = 1;
+pub const M_POST: u16 = 2;
+pub const M_PUT: u16 = 4;
+pub const M_PATCH: u16 = 8;
+pub const M_DELETE: u16 = 16;
+pub const M_HEAD: u16 = 32;
+pub const M_OPTIONS: u16 = 64;
+
+pub const MAX_PARAMS: usize = 8;
+pub const REDIR_MAX: usize = 256;
+
+pub const K_NOT_FOUND: u8 = 0;
+pub const K_MATCHED: u8 = 1;
+pub const K_METHOD_NOT_ALLOWED: u8 = 2;
+pub const K_REDIRECT: u8 = 3;
+
+struct RNode {
+    seg: Vec<u8>,
+    static_kids: Vec<usize>,
+    param_kid: usize,
+    catchall_kid: usize,
+    handlers: [i32; 7],
+    mask: u16,
+}
+
+impl RNode {
+    fn new(seg: Vec<u8>) -> RNode {
+        RNode {
+            seg: seg,
+            static_kids: Vec::new(),
+            param_kid: 0,
+            catchall_kid: 0,
+            handlers: [-1; 7],
+            mask: 0,
+        }
+    }
+}
+
+pub struct Match {
+    pub kind: u8,
+    pub handler: i32,
+    pub allow: u16,
+    pub count: u8,
+    pub catchall: bool,
+    pub starts: [usize; MAX_PARAMS],
+    pub ends: [usize; MAX_PARAMS],
+    pub redir_len: usize,
+    pub redir: Redir,
+}
+
+pub enum Redir {
+    None,
+    Path([u8; REDIR_MAX]),
+}
+
+fn empty_match() -> Match {
+    Match {
+        kind: K_NOT_FOUND,
+        handler: -1,
+        allow: 0,
+        count: 0,
+        catchall: false,
+        starts: [0; MAX_PARAMS],
+        ends: [0; MAX_PARAMS],
+        redir_len: 0,
+        redir: Redir::None,
+    }
+}
+
+fn method_index(method: &[u8]) -> i32 {
+    if eq_bytes(method, b"GET") {
+        return 0;
+    }
+    if eq_bytes(method, b"POST") {
+        return 1;
+    }
+    if eq_bytes(method, b"PUT") {
+        return 2;
+    }
+    if eq_bytes(method, b"PATCH") {
+        return 3;
+    }
+    if eq_bytes(method, b"DELETE") {
+        return 4;
+    }
+    if eq_bytes(method, b"HEAD") {
+        return 5;
+    }
+    if eq_bytes(method, b"OPTIONS") {
+        return 6;
+    }
+    -1
+}
+
+fn method_bit(index: i32) -> u16 {
+    if index < 0 {
+        return 0;
+    }
+    1u16 << (index as u32)
+}
+
+pub fn eq_bytes(a: &[u8], b: &[u8]) -> bool {
+    if a.len() != b.len() {
+        return false;
+    }
+    let mut i = 0;
+    while i < a.len() {
+        if a[i] != b[i] {
+            return false;
+        }
+        i += 1;
+    }
+    true
+}
+
+fn cmp_seg(a: &[u8], b: &[u8]) -> i32 {
+    let mut i = 0;
+    let limit = if a.len() < b.len() { a.len() } else { b.len() };
+    while i < limit {
+        if a[i] < b[i] {
+            return -1;
+        }
+        if a[i] > b[i] {
+            return 1;
+        }
+        i += 1;
+    }
+    if a.len() < b.len() {
+        return -1;
+    }
+    if a.len() > b.len() {
+        return 1;
+    }
+    0
+}
+
+pub struct Router {
+    nodes: Vec<RNode>,
+}
+
+impl Router {
+    pub fn new() -> Router {
+        let mut nodes: Vec<RNode> = Vec::new();
+        nodes.push(RNode::new(Vec::new()));
+        Router { nodes: nodes }
+    }
+
+    fn get_static_child(&mut self, parent: usize, seg: &[u8]) -> usize {
+        let mut pos = 0usize;
+        let mut found = 0usize;
+        let mut has = false;
+        while pos < self.nodes[parent].static_kids.len() {
+            let kid = self.nodes[parent].static_kids[pos];
+            let ord = cmp_seg(&self.nodes[kid].seg, seg);
+            if ord == 0 {
+                found = kid;
+                has = true;
+                break;
+            }
+            if ord > 0 {
+                break;
+            }
+            pos += 1;
+        }
+        if has {
+            return found;
+        }
+        let id = self.nodes.len();
+        self.nodes.push(RNode::new(seg.to_vec()));
+        self.nodes[parent].static_kids.insert(pos, id);
+        id
+    }
+
+    fn get_param_child(&mut self, parent: usize) -> usize {
+        let kid = self.nodes[parent].param_kid;
+        if kid != 0 {
+            return kid;
+        }
+        let id = self.nodes.len();
+        self.nodes.push(RNode::new(Vec::new()));
+        self.nodes[parent].param_kid = id;
+        id
+    }
+
+    fn get_catchall_child(&mut self, parent: usize) -> usize {
+        let kid = self.nodes[parent].catchall_kid;
+        if kid != 0 {
+            return kid;
+        }
+        let id = self.nodes.len();
+        self.nodes.push(RNode::new(Vec::new()));
+        self.nodes[parent].catchall_kid = id;
+        id
+    }
+
+    pub fn add(&mut self, method: &str, pattern: &str, handler: i32) -> Result<(), &'static str> {
+        let midx = method_index(method.as_bytes());
+        if midx < 0 {
+            return Err("unknown method");
+        }
+        let bytes = pattern.as_bytes();
+        if bytes.len() == 0 || bytes[0] != b'/' {
+            return Err("pattern must start with slash");
+        }
+        let mut node = 0usize;
+        let mut params = 0usize;
+        if bytes.len() > 1 {
+            let mut pos = 1usize;
+            loop {
+                if pos >= bytes.len() {
+                    return Err("empty segment");
+                }
+                let start = pos;
+                let mut end = pos;
+                while end < bytes.len() && bytes[end] != b'/' {
+                    end += 1;
+                }
+                let seg = &bytes[start..end];
+                if seg.len() == 0 {
+                    return Err("empty segment");
+                }
+                if seg[0] == b'*' {
+                    if end != bytes.len() {
+                        return Err("catchall must be last");
+                    }
+                    if seg.len() < 2 {
+                        return Err("catchall needs a name");
+                    }
+                    params += 1;
+                    if params > MAX_PARAMS {
+                        return Err("too many params");
+                    }
+                    node = self.get_catchall_child(node);
+                    break;
+                } else if seg[0] == b':' {
+                    if seg.len() < 2 {
+                        return Err("param needs a name");
+                    }
+                    params += 1;
+                    if params > MAX_PARAMS {
+                        return Err("too many params");
+                    }
+                    node = self.get_param_child(node);
+                } else {
+                    node = self.get_static_child(node, seg);
+                }
+                if end == bytes.len() {
+                    break;
+                }
+                pos = end + 1;
+            }
+        }
+        let slot = midx as usize;
+        if self.nodes[node].handlers[slot] != -1 {
+            return Err("duplicate route");
+        }
+        self.nodes[node].handlers[slot] = handler;
+        self.nodes[node].mask |= method_bit(midx);
+        Ok(())
+    }
+
+    fn terminal(&self, node_idx: usize, method_idx: i32, bit: u16) -> Outcome {
+        let node = &self.nodes[node_idx];
+        if method_idx >= 0 {
+            let h = node.handlers[method_idx as usize];
+            if h != -1 {
+                return Outcome { kind: K_MATCHED, handler: h, allow: node.mask };
+            }
+        }
+        if node.mask != 0 {
+            return Outcome { kind: K_METHOD_NOT_ALLOWED, handler: -1, allow: node.mask };
+        }
+        Outcome { kind: K_NOT_FOUND, handler: -1, allow: 0 }
+    }
+
+    fn dfs(&self, node_idx: usize, path: &[u8], seg_start: usize, walk: &mut Walk, method_idx: i32, bit: u16) -> Outcome {
+        let mut seg_end = seg_start;
+        while seg_end < path.len() && path[seg_end] != b'/' {
+            seg_end += 1;
+        }
+        let is_last = seg_end == path.len();
+        let seg = &path[seg_start..seg_end];
+
+        let node = &self.nodes[node_idx];
+        let kids = &node.static_kids;
+        let mut lo = 0usize;
+        let mut hi = kids.len();
+        let mut found = -1i32;
+        while lo < hi {
+            let mid = (lo + hi) / 2;
+            let kid = kids[mid];
+            let ord = cmp_seg(&self.nodes[kid].seg, seg);
+            if ord == 0 {
+                found = mid as i32;
+                break;
+            }
+            if ord < 0 {
+                lo = mid + 1;
+            } else {
+                hi = mid;
+            }
+        }
+        if found >= 0 {
+            let kid = kids[found as usize];
+            let out = if is_last {
+                self.terminal(kid, method_idx, bit)
+            } else {
+                self.dfs(kid, path, seg_end + 1, walk, method_idx, bit)
+            };
+            if out.kind != K_NOT_FOUND {
+                return out;
+            }
+        }
+
+        if node.param_kid != 0 && seg_start < seg_end && walk.count < MAX_PARAMS {
+            let saved = walk.count;
+            walk.starts[saved] = seg_start;
+            walk.ends[saved] = seg_end;
+            walk.count = saved + 1;
+            let kid = node.param_kid;
+            let out = if is_last {
+                self.terminal(kid, method_idx, bit)
+            } else {
+                self.dfs(kid, path, seg_end + 1, walk, method_idx, bit)
+            };
+            if out.kind != K_NOT_FOUND {
+                return out;
+            }
+            walk.count = saved;
+        }
+
+        if node.catchall_kid != 0 && walk.count < MAX_PARAMS {
+            let saved = walk.count;
+            let saved_catchall = walk.catchall;
+            walk.starts[saved] = seg_start;
+            walk.ends[saved] = path.len();
+            walk.count = saved + 1;
+            walk.catchall = true;
+            let out = self.terminal(node.catchall_kid, method_idx, bit);
+            if out.kind != K_NOT_FOUND {
+                return out;
+            }
+            walk.count = saved;
+            walk.catchall = saved_catchall;
+        }
+
+        Outcome { kind: K_NOT_FOUND, handler: -1, allow: 0 }
+    }
+
+    fn match_exact(&self, method_idx: i32, bit: u16, path: &[u8]) -> Match {
+        let mut m = empty_match();
+        if path.len() == 0 || path[0] != b'/' {
+            return m;
+        }
+        let mut walk = Walk {
+            starts: [0; MAX_PARAMS],
+            ends: [0; MAX_PARAMS],
+            count: 0,
+            catchall: false,
+        };
+        let out: Outcome;
+        if path.len() == 1 {
+            let root_out = self.terminal(0, method_idx, bit);
+            if root_out.kind != K_NOT_FOUND {
+                out = root_out;
+            } else if self.nodes[0].catchall_kid != 0 {
+                walk.starts[0] = 1;
+                walk.ends[0] = 1;
+                walk.count = 1;
+                walk.catchall = true;
+                out = self.terminal(self.nodes[0].catchall_kid, method_idx, bit);
+            } else {
+                out = root_out;
+            }
+        } else {
+            out = self.dfs(0, path, 1, &mut walk, method_idx, bit);
+        }
+        m.kind = out.kind;
+        m.handler = out.handler;
+        m.allow = out.allow;
+        if out.kind == K_MATCHED {
+            m.count = walk.count as u8;
+            m.catchall = walk.catchall;
+            let mut i = 0;
+            while i < walk.count {
+                m.starts[i] = walk.starts[i];
+                m.ends[i] = walk.ends[i];
+                i += 1;
+            }
+        }
+        m
+    }
+
+    pub fn match_path(&self, method: &[u8], path: &[u8]) -> Match {
+        if path.len() == 0 || path[0] != b'/' {
+            return empty_match();
+        }
+        if needs_clean(path) {
+            let mut tmp = [0u8; REDIR_MAX];
+            if let Some(n) = clean_path(path, &mut tmp) {
+                if n != path.len() || !eq_bytes(&tmp[..n], path) {
+                    let mut r = empty_match();
+                    r.kind = K_REDIRECT;
+                    r.redir_len = n;
+                    r.redir = Redir::Path(tmp);
+                    return r;
+                }
+            } else {
+                return empty_match();
+            }
+        }
+        let midx = method_index(method);
+        let bit = method_bit(midx);
+        let m = self.match_exact(midx, bit, path);
+        if m.kind != K_NOT_FOUND {
+            return m;
+        }
+        if path.len() > 1 && path[path.len() - 1] == b'/' {
+            let alt = &path[..path.len() - 1];
+            let altm = self.match_exact(midx, bit, alt);
+            if altm.kind == K_METHOD_NOT_ALLOWED {
+                let mut r = empty_match();
+                r.kind = K_METHOD_NOT_ALLOWED;
+                r.allow = altm.allow;
+                return r;
+            }
+            if altm.kind == K_MATCHED && alt.len() <= REDIR_MAX {
+                let mut r = empty_match();
+                r.kind = K_REDIRECT;
+                r.redir_len = alt.len();
+                let mut rb = [0u8; REDIR_MAX];
+                rb[..alt.len()].copy_from_slice(alt);
+                r.redir = Redir::Path(rb);
+                return r;
+            }
+        } else if path.len() + 1 <= REDIR_MAX {
+            let mut tmp = [0u8; REDIR_MAX];
+            tmp[..path.len()].copy_from_slice(path);
+            tmp[path.len()] = b'/';
+            let n = path.len() + 1;
+            let altm = self.match_exact(midx, bit, &tmp[..n]);
+            if altm.kind == K_METHOD_NOT_ALLOWED {
+                let mut r = empty_match();
+                r.kind = K_METHOD_NOT_ALLOWED;
+                r.allow = altm.allow;
+                return r;
+            }
+            if altm.kind == K_MATCHED {
+                let mut r = empty_match();
+                r.kind = K_REDIRECT;
+                r.redir_len = n;
+                r.redir = Redir::Path(tmp);
+                return r;
+            }
+        }
+        m
+    }
+}
+
+struct Outcome {
+    kind: u8,
+    handler: i32,
+    allow: u16,
+}
+
+struct Walk {
+    starts: [usize; MAX_PARAMS],
+    ends: [usize; MAX_PARAMS],
+    count: usize,
+    catchall: bool,
+}
+
+fn needs_clean(path: &[u8]) -> bool {
+    let mut i = 0usize;
+    while i < path.len() {
+        let b = path[i];
+        if b == b'/' && i + 1 < path.len() && path[i + 1] == b'/' {
+            return true;
+        }
+        if b == b'.' && i > 0 && path[i - 1] == b'/' {
+            if i + 1 == path.len() || path[i + 1] == b'/' {
+                return true;
+            }
+            if path[i + 1] == b'.' {
+                if i + 2 == path.len() || path[i + 2] == b'/' {
+                    return true;
+                }
+            }
+        }
+        i += 1;
+    }
+    false
+}
+
+fn clean_path(path: &[u8], dst: &mut [u8]) -> Option<usize> {
+    if path.len() == 0 || path[0] != b'/' {
+        return None;
+    }
+    if dst.len() == 0 {
+        return None;
+    }
+    let trailing = path[path.len() - 1] == b'/';
+    let mut n = 1usize;
+    dst[0] = b'/';
+    let mut i = 1usize;
+    while i < path.len() {
+        while i < path.len() && path[i] == b'/' {
+            i += 1;
+        }
+        if i >= path.len() {
+            break;
+        }
+        let start = i;
+        while i < path.len() && path[i] != b'/' {
+            i += 1;
+        }
+        let seg = &path[start..i];
+        if seg.len() == 1 && seg[0] == b'.' {
+            continue;
+        }
+        if seg.len() == 2 && seg[0] == b'.' && seg[1] == b'.' {
+            if n > 1 {
+                let mut j = n - 1;
+                while j > 0 && dst[j] != b'/' {
+                    j -= 1;
+                }
+                if j == 0 {
+                    n = 1;
+                } else {
+                    n = j;
+                }
+            }
+            continue;
+        }
+        if n > 1 {
+            if n + 1 + seg.len() > dst.len() {
+                return None;
+            }
+            dst[n] = b'/';
+            n += 1;
+        } else if n + seg.len() > dst.len() {
+            return None;
+        }
+        dst[n..n + seg.len()].copy_from_slice(seg);
+        n += seg.len();
+    }
+    if trailing && n > 1 {
+        if n + 1 > dst.len() {
+            return None;
+        }
+        dst[n] = b'/';
+        n += 1;
+    }
+    Some(n)
+}
+
+fn hex_val(b: u8) -> Option<u8> {
+    if b >= b'0' && b <= b'9' {
+        return Some(b - b'0');
+    }
+    if b >= b'a' && b <= b'f' {
+        return Some(b - b'a' + 10);
+    }
+    if b >= b'A' && b <= b'F' {
+        return Some(b - b'A' + 10);
+    }
+    None
+}
+
+pub fn decode_param(src: &[u8], out: &mut Vec<u8>) {
+    out.clear();
+    let mut i = 0usize;
+    while i < src.len() {
+        let b = src[i];
+        if b == b'%' && i + 2 < src.len() {
+            let h = hex_val(src[i + 1]);
+            let l = hex_val(src[i + 2]);
+            if let (Some(hv), Some(lv)) = (h, l) {
+                out.push((hv << 4) | lv);
+                i += 3;
+                continue;
+            }
+        }
+        out.push(b);
+        i += 1;
+    }
+}
+
+fn decode_query_component(src: &[u8], out: &mut Vec<u8>) {
+    out.clear();
+    let mut i = 0usize;
+    while i < src.len() {
+        let b = src[i];
+        if b == b'+' {
+            out.push(b' ');
+            i += 1;
+            continue;
+        }
+        if b == b'%' && i + 2 < src.len() {
+            let h = hex_val(src[i + 1]);
+            let l = hex_val(src[i + 2]);
+            if let (Some(hv), Some(lv)) = (h, l) {
+                out.push((hv << 4) | lv);
+                i += 3;
+                continue;
+            }
+        }
+        out.push(b);
+        i += 1;
+    }
+}
+
+pub fn query_param(query: &[u8], name: &[u8], out: &mut Vec<u8>) -> bool {
+    out.clear();
+    let mut i = 0usize;
+    loop {
+        let mut end = i;
+        while end < query.len() && query[end] != b'&' {
+            end += 1;
+        }
+        let mut eq = i;
+        while eq < end && query[eq] != b'=' {
+            eq += 1;
+        }
+        decode_query_component(&query[i..eq], out);
+        if eq_bytes(&out[..], name) {
+            if eq < end {
+                decode_query_component(&query[eq + 1..end], out);
+            } else {
+                out.clear();
+            }
+            return true;
+        }
+        if end >= query.len() {
+            break;
+        }
+        i = end + 1;
+    }
+    false
+}

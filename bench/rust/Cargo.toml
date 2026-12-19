@@ -1,0 +1,16 @@
+[package]
+name = "bench-server"
+version = "0.1.0"
+edition = "2021"
+
+[[bin]]
+name = "bench-server"
+path = "src/main.rs"
+
+[dependencies]
+axum = { version = "0.8", features = ["http1", "tokio"] }
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "net"] }
+actix-web = "4"
+
+[profile.release]
+opt-level = 3
