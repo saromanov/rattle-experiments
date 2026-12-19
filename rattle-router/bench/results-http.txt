@@ -1,120 +1,135 @@
 === rattle c=64 run=1 ===
-rps=193256.00 total=966280 errors=0 p50_us=248 p90_us=611 p99_us=1935 mean_us=330.44
-cpu_ticks_delta=2878 cpu_us_per_req=29.784
+rps=161303.20 total=806516 errors=0 p50_us=303 p90_us=706 p99_us=2515 mean_us=396.00
+cpu_ticks_delta=2599 cpu_us_per_req=32.225
 === rattle c=64 run=2 ===
-rps=190172.60 total=950863 errors=0 p50_us=255 p90_us=623 p99_us=1791 mean_us=335.79
-cpu_ticks_delta=2931 cpu_us_per_req=30.825
+rps=168627.80 total=843139 errors=0 p50_us=291 p90_us=689 p99_us=2285 mean_us=378.77
+cpu_ticks_delta=2734 cpu_us_per_req=32.426
 === rattle c=64 run=3 ===
-rps=187342.40 total=936712 errors=0 p50_us=260 p90_us=631 p99_us=1800 mean_us=340.87
-cpu_ticks_delta=2936 cpu_us_per_req=31.344
+rps=163745.20 total=818726 errors=0 p50_us=302 p90_us=703 p99_us=2335 mean_us=390.07
+cpu_ticks_delta=2746 cpu_us_per_req=33.540
 === rattle c=16 run=1 ===
-rps=174086.00 total=870430 errors=0 p50_us=78 p90_us=131 p99_us=234 mean_us=91.21
-cpu_ticks_delta=2613 cpu_us_per_req=30.020
+rps=158755.40 total=793777 errors=0 p50_us=86 p90_us=146 p99_us=261 mean_us=100.07
+cpu_ticks_delta=2480 cpu_us_per_req=31.243
 === rattle c=16 run=2 ===
-rps=166531.20 total=832656 errors=0 p50_us=80 p90_us=136 p99_us=285 mean_us=95.38
-cpu_ticks_delta=2579 cpu_us_per_req=30.973
+rps=149629.60 total=748148 errors=0 p50_us=89 p90_us=155 p99_us=330 mean_us=106.22
+cpu_ticks_delta=2417 cpu_us_per_req=32.306
+=== go-simd c=64 run=1 ===
+rps=160908.00 total=804540 errors=0 p50_us=295 p90_us=728 p99_us=2365 mean_us=396.96
+cpu_ticks_delta=2508 cpu_us_per_req=31.173
+=== go-simd c=64 run=2 ===
+rps=172986.80 total=864934 errors=0 p50_us=281 p90_us=668 p99_us=2185 mean_us=369.23
+cpu_ticks_delta=2685 cpu_us_per_req=31.043
+=== go-simd c=64 run=3 ===
+rps=166118.40 total=830592 errors=0 p50_us=292 p90_us=700 p99_us=2135 mean_us=384.52
+cpu_ticks_delta=2565 cpu_us_per_req=30.882
+=== go-simd c=16 run=1 ===
+rps=137232.80 total=686164 errors=0 p50_us=98 p90_us=178 p99_us=418 mean_us=115.91
+cpu_ticks_delta=2333 cpu_us_per_req=34.001
+=== go-simd c=16 run=2 ===
+rps=144958.80 total=724794 errors=0 p50_us=96 p90_us=168 p99_us=317 mean_us=109.69
+cpu_ticks_delta=2446 cpu_us_per_req=33.748
 === go-gin c=64 run=1 ===
-rps=100037.60 total=500188 errors=0 p50_us=438 p90_us=1362 p99_us=3265 mean_us=639.03
-cpu_ticks_delta=3209 cpu_us_per_req=64.156
+rps=88685.80 total=443429 errors=0 p50_us=494 p90_us=1527 p99_us=3735 mean_us=720.83
+cpu_ticks_delta=3212 cpu_us_per_req=72.435
 === go-gin c=64 run=2 ===
-rps=102888.20 total=514441 errors=0 p50_us=430 p90_us=1331 p99_us=3095 mean_us=621.27
-cpu_ticks_delta=3284 cpu_us_per_req=63.836
+rps=91558.80 total=457794 errors=0 p50_us=477 p90_us=1483 p99_us=3645 mean_us=698.18
+cpu_ticks_delta=3207 cpu_us_per_req=70.053
 === go-gin c=64 run=3 ===
-rps=102993.20 total=514966 errors=0 p50_us=432 p90_us=1325 p99_us=3075 mean_us=620.65
-cpu_ticks_delta=3335 cpu_us_per_req=64.762
+rps=92313.40 total=461567 errors=0 p50_us=474 p90_us=1465 p99_us=3595 mean_us=692.51
+cpu_ticks_delta=3215 cpu_us_per_req=69.654
 === go-gin c=16 run=1 ===
-rps=98541.00 total=492705 errors=0 p50_us=139 p90_us=248 p99_us=599 mean_us=161.67
-cpu_ticks_delta=3202 cpu_us_per_req=64.988
+rps=89645.40 total=448227 errors=0 p50_us=150 p90_us=276 p99_us=682 mean_us=177.77
+cpu_ticks_delta=3137 cpu_us_per_req=69.987
 === go-gin c=16 run=2 ===
-rps=94802.00 total=474010 errors=0 p50_us=142 p90_us=257 p99_us=652 mean_us=168.07
-cpu_ticks_delta=3133 cpu_us_per_req=66.096
+rps=85667.80 total=428339 errors=0 p50_us=153 p90_us=287 p99_us=789 mean_us=186.06
+cpu_ticks_delta=3021 cpu_us_per_req=70.528
 === go-chi c=64 run=1 ===
-rps=97124.40 total=485622 errors=0 p50_us=441 p90_us=1437 p99_us=3365 mean_us=658.15
-cpu_ticks_delta=3283 cpu_us_per_req=67.604
+rps=79652.20 total=398261 errors=0 p50_us=515 p90_us=1772 p99_us=4345 mean_us=802.67
+cpu_ticks_delta=2986 cpu_us_per_req=74.976
 === go-chi c=64 run=2 ===
-rps=95954.60 total=479773 errors=0 p50_us=446 p90_us=1458 p99_us=3415 mean_us=666.17
-cpu_ticks_delta=3255 cpu_us_per_req=67.845
+rps=86842.40 total=434212 errors=0 p50_us=489 p90_us=1610 p99_us=3815 mean_us=736.17
+cpu_ticks_delta=3189 cpu_us_per_req=73.443
 === go-chi c=64 run=3 ===
-rps=95356.00 total=476780 errors=0 p50_us=450 p90_us=1455 p99_us=3405 mean_us=670.40
-cpu_ticks_delta=3278 cpu_us_per_req=68.753
+rps=83871.00 total=419355 errors=0 p50_us=499 p90_us=1665 p99_us=4035 mean_us=762.18
+cpu_ticks_delta=3070 cpu_us_per_req=73.208
 === go-chi c=16 run=1 ===
-rps=93059.20 total=465296 errors=0 p50_us=146 p90_us=264 p99_us=651 mean_us=171.24
-cpu_ticks_delta=3104 cpu_us_per_req=66.710
+rps=82620.60 total=413103 errors=0 p50_us=157 p90_us=304 p99_us=844 mean_us=192.94
+cpu_ticks_delta=2964 cpu_us_per_req=71.750
 === go-chi c=16 run=2 ===
-rps=87125.20 total=435626 errors=0 p50_us=149 p90_us=282 p99_us=785 mean_us=182.93
-cpu_ticks_delta=2992 cpu_us_per_req=68.683
+rps=80493.80 total=402469 errors=0 p50_us=161 p90_us=308 p99_us=858 mean_us=198.05
+cpu_ticks_delta=2911 cpu_us_per_req=72.329
 === go-httprouter c=64 run=1 ===
-rps=95945.20 total=479726 errors=0 p50_us=457 p90_us=1405 p99_us=3475 mean_us=666.29
-cpu_ticks_delta=3224 cpu_us_per_req=67.205
+rps=89786.60 total=448933 errors=0 p50_us=480 p90_us=1496 p99_us=3865 mean_us=711.99
+cpu_ticks_delta=3057 cpu_us_per_req=68.095
 === go-httprouter c=64 run=2 ===
-rps=98304.20 total=491521 errors=0 p50_us=450 p90_us=1377 p99_us=3325 mean_us=650.26
-cpu_ticks_delta=3275 cpu_us_per_req=66.630
+rps=93273.80 total=466369 errors=0 p50_us=475 p90_us=1444 p99_us=3515 mean_us=685.37
+cpu_ticks_delta=3216 cpu_us_per_req=68.958
 === go-httprouter c=64 run=3 ===
-rps=99247.00 total=496235 errors=0 p50_us=447 p90_us=1369 p99_us=3265 mean_us=644.05
-cpu_ticks_delta=3295 cpu_us_per_req=66.400
+rps=91138.20 total=455691 errors=0 p50_us=480 p90_us=1466 p99_us=3715 mean_us=701.35
+cpu_ticks_delta=3147 cpu_us_per_req=69.060
 === go-httprouter c=16 run=1 ===
-rps=96878.00 total=484390 errors=0 p50_us=143 p90_us=250 p99_us=589 mean_us=164.45
-cpu_ticks_delta=3209 cpu_us_per_req=66.248
+rps=89021.80 total=445109 errors=0 p50_us=152 p90_us=277 p99_us=695 mean_us=179.01
+cpu_ticks_delta=3148 cpu_us_per_req=70.724
 === go-httprouter c=16 run=2 ===
-rps=93929.60 total=469648 errors=0 p50_us=145 p90_us=258 p99_us=624 mean_us=169.63
-cpu_ticks_delta=3158 cpu_us_per_req=67.242
+rps=84478.80 total=422394 errors=0 p50_us=154 p90_us=290 p99_us=809 mean_us=188.68
+cpu_ticks_delta=3000 cpu_us_per_req=71.024
 === go-stdlib c=64 run=1 ===
-rps=94269.00 total=471345 errors=0 p50_us=469 p90_us=1447 p99_us=3415 mean_us=678.12
-cpu_ticks_delta=3333 cpu_us_per_req=70.713
+rps=79068.60 total=395343 errors=0 p50_us=535 p90_us=1716 p99_us=4375 mean_us=808.65
+cpu_ticks_delta=3041 cpu_us_per_req=76.921
 === go-stdlib c=64 run=2 ===
-rps=92795.20 total=463976 errors=0 p50_us=474 p90_us=1470 p99_us=3485 mean_us=688.93
-cpu_ticks_delta=3280 cpu_us_per_req=70.693
+rps=85199.80 total=425999 errors=0 p50_us=519 p90_us=1590 p99_us=3765 mean_us=750.39
+cpu_ticks_delta=3248 cpu_us_per_req=76.244
 === go-stdlib c=64 run=3 ===
-rps=94055.20 total=470276 errors=0 p50_us=474 p90_us=1445 p99_us=3395 mean_us=679.71
-cpu_ticks_delta=3328 cpu_us_per_req=70.767
+rps=85177.00 total=425885 errors=0 p50_us=508 p90_us=1585 p99_us=3965 mean_us=750.58
+cpu_ticks_delta=3094 cpu_us_per_req=72.649
 === go-stdlib c=16 run=1 ===
-rps=90477.00 total=452385 errors=0 p50_us=152 p90_us=271 p99_us=646 mean_us=176.13
-cpu_ticks_delta=3126 cpu_us_per_req=69.100
+rps=83030.60 total=415153 errors=0 p50_us=161 p90_us=300 p99_us=764 mean_us=191.96
+cpu_ticks_delta=3005 cpu_us_per_req=72.383
 === go-stdlib c=16 run=2 ===
-rps=83341.80 total=416709 errors=0 p50_us=157 p90_us=294 p99_us=841 mean_us=191.26
-cpu_ticks_delta=2968 cpu_us_per_req=71.225
+rps=82427.80 total=412139 errors=0 p50_us=162 p90_us=302 p99_us=767 mean_us=193.39
+cpu_ticks_delta=3071 cpu_us_per_req=74.514
 === go-fiber c=64 run=1 ===
-rps=146005.60 total=730028 errors=0 p50_us=335 p90_us=804 p99_us=2375 mean_us=437.53
-cpu_ticks_delta=2952 cpu_us_per_req=40.437
+rps=142437.60 total=712188 errors=0 p50_us=342 p90_us=817 p99_us=2615 mean_us=448.52
+cpu_ticks_delta=2958 cpu_us_per_req=41.534
 === go-fiber c=64 run=2 ===
-rps=155269.00 total=776345 errors=0 p50_us=318 p90_us=747 p99_us=2285 mean_us=411.43
-cpu_ticks_delta=3029 cpu_us_per_req=39.016
+rps=147005.00 total=735025 errors=0 p50_us=335 p90_us=791 p99_us=2425 mean_us=434.55
+cpu_ticks_delta=3002 cpu_us_per_req=40.842
 === go-fiber c=64 run=3 ===
-rps=156987.60 total=784938 errors=0 p50_us=316 p90_us=742 p99_us=2195 mean_us=406.92
-cpu_ticks_delta=3058 cpu_us_per_req=38.958
+rps=139651.80 total=698259 errors=0 p50_us=347 p90_us=836 p99_us=2685 mean_us=457.51
+cpu_ticks_delta=2912 cpu_us_per_req=41.704
 === go-fiber c=16 run=1 ===
-rps=133302.60 total=666513 errors=0 p50_us=105 p90_us=178 p99_us=316 mean_us=119.33
-cpu_ticks_delta=2761 cpu_us_per_req=41.425
+rps=123857.20 total=619286 errors=0 p50_us=113 p90_us=194 p99_us=359 mean_us=128.48
+cpu_ticks_delta=2821 cpu_us_per_req=45.552
 === go-fiber c=16 run=2 ===
-rps=134892.00 total=674460 errors=0 p50_us=104 p90_us=177 p99_us=304 mean_us=117.92
-cpu_ticks_delta=2835 cpu_us_per_req=42.034
+rps=116246.40 total=581232 errors=0 p50_us=116 p90_us=208 p99_us=466 mean_us=136.93
+cpu_ticks_delta=2611 cpu_us_per_req=44.922
 === rust-axum c=64 run=1 ===
-rps=136399.80 total=681999 errors=0 p50_us=417 p90_us=739 p99_us=1795 mean_us=468.46
-cpu_ticks_delta=3185 cpu_us_per_req=46.701
+rps=108303.60 total=541518 errors=0 p50_us=526 p90_us=954 p99_us=1840 mean_us=590.17
+cpu_ticks_delta=2696 cpu_us_per_req=49.786
 === rust-axum c=64 run=2 ===
-rps=137526.40 total=687632 errors=0 p50_us=408 p90_us=739 p99_us=2005 mean_us=464.59
-cpu_ticks_delta=3193 cpu_us_per_req=46.435
+rps=118978.80 total=594894 errors=0 p50_us=473 p90_us=859 p99_us=1921 mean_us=537.15
+cpu_ticks_delta=2960 cpu_us_per_req=49.757
 === rust-axum c=64 run=3 ===
-rps=137974.00 total=689870 errors=0 p50_us=410 p90_us=734 p99_us=1752 mean_us=463.08
-cpu_ticks_delta=3209 cpu_us_per_req=46.516
+rps=116732.00 total=583660 errors=0 p50_us=484 p90_us=883 p99_us=1840 mean_us=547.47
+cpu_ticks_delta=2790 cpu_us_per_req=47.802
 === rust-axum c=16 run=1 ===
-rps=114728.40 total=573642 errors=0 p50_us=118 p90_us=213 p99_us=462 mean_us=138.77
-cpu_ticks_delta=2693 cpu_us_per_req=46.946
+rps=94782.40 total=473912 errors=0 p50_us=134 p90_us=304 p99_us=552 mean_us=168.12
+cpu_ticks_delta=2215 cpu_us_per_req=46.739
 === rust-axum c=16 run=2 ===
-rps=110501.40 total=552507 errors=0 p50_us=119 p90_us=224 p99_us=501 mean_us=144.11
-cpu_ticks_delta=2555 cpu_us_per_req=46.244
+rps=89089.60 total=445448 errors=0 p50_us=141 p90_us=329 p99_us=599 mean_us=178.91
+cpu_ticks_delta=2162 cpu_us_per_req=48.535
 === rust-actix c=64 run=1 ===
-rps=130968.60 total=654843 errors=0 p50_us=417 p90_us=676 p99_us=3085 mean_us=487.94
-cpu_ticks_delta=3192 cpu_us_per_req=48.745
+rps=131351.80 total=656759 errors=0 p50_us=417 p90_us=684 p99_us=2975 mean_us=486.43
+cpu_ticks_delta=3264 cpu_us_per_req=49.699
 === rust-actix c=64 run=2 ===
-rps=139429.40 total=697147 errors=0 p50_us=413 p90_us=624 p99_us=2405 mean_us=458.19
-cpu_ticks_delta=3257 cpu_us_per_req=46.719
+rps=134534.60 total=672673 errors=0 p50_us=414 p90_us=670 p99_us=2625 mean_us=474.89
+cpu_ticks_delta=3356 cpu_us_per_req=49.891
 === rust-actix c=64 run=3 ===
-rps=140526.40 total=702632 errors=0 p50_us=415 p90_us=610 p99_us=2465 mean_us=454.66
-cpu_ticks_delta=3345 cpu_us_per_req=47.607
+rps=129551.60 total=647758 errors=0 p50_us=426 p90_us=697 p99_us=2735 mean_us=493.17
+cpu_ticks_delta=3307 cpu_us_per_req=51.053
 === rust-actix c=16 run=1 ===
-rps=120581.00 total=602905 errors=0 p50_us=121 p90_us=163 p99_us=349 mean_us=131.99
-cpu_ticks_delta=3176 cpu_us_per_req=52.678
+rps=107857.60 total=539288 errors=0 p50_us=127 p90_us=189 p99_us=666 mean_us=147.64
+cpu_ticks_delta=2909 cpu_us_per_req=53.941
 === rust-actix c=16 run=2 ===
-rps=121941.60 total=609708 errors=0 p50_us=121 p90_us=162 p99_us=328 mean_us=130.51
-cpu_ticks_delta=3207 cpu_us_per_req=52.599
+rps=105150.00 total=525750 errors=0 p50_us=128 p90_us=193 p99_us=732 mean_us=151.45
+cpu_ticks_delta=2943 cpu_us_per_req=55.977

@@ -11,6 +11,9 @@ Go and Rust routers and servers.
     allocation-free matching.
   - `rattle-router/rattle/src/main.rt` — HTTP/1.1 server and benchmark mode.
   - `rattle-router/tests` — integration tests (`test_http.py`).
+  - `rattle-router/bench/go-simd` — raw TCP HTTP/1.1 server in Go 1.28 using
+    the Go `simd` package (built with Go master `go1.28-devel_203c30e5`;
+    binary ignored in `.gitignore`).
   - `rattle-router/bench` — Go/Rust competitor servers, loadgen,
     microbenchmarks, benchmark script and results.
 
@@ -18,13 +21,19 @@ Go and Rust routers and servers.
 
 HTTP throughput (medians on a noisy host, `errors=0`):
 
-- Rattle — 190,173 rps at c=64 vs go-fiber 155,269 rps.
-- Rattle — 170,309 rps at c=16 vs go-fiber 134,097 rps.
+- go-simd — 166,118 rps at c=64 vs rattle 163,745 rps (within noise).
+- Rattle — 154,193 rps at c=16 vs go-simd 141,096 rps.
 
 Routing microbenchmark (ns/match):
 
 - Rattle — ~114–128 ns, median 114.9.
+- go-simd — ~132–150 ns, median ~136 (runs 132.12, 149.84, 135.95);
+  measured with Go master 1.28-dev SIMD (`go1.28-devel_203c30e5`).
 - matchit — ~145–156 ns; httprouter ~288 ns; chi ~480 ns; stdlib ~900 ns.
+
+The host is noisy and the benchmarks were not all collected in one run;
+in the previous run Rattle gave 190k/170k rps, in this run all numbers are
+lower due to background load. Compare within one run.
 
 Full tables and caveats are in [`rattle-router/README.md`](rattle-router/README.md).
 

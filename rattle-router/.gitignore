@@ -7,3 +7,4 @@ bench/rust/bench-server
 bench/loadgen/loadgen
 bench/micro/go/micro-go
 bench/micro/rust/micro-matchit
+bench/go-simd/bench-server

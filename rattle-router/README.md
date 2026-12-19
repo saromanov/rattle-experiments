@@ -16,11 +16,13 @@ router written in Rattle can compete with Go/Rust solutions (`httprouter`,
 `chi`, `gin`, `fiber`, `axum`, `matchit`, `actix-web`) in HTTP throughput and
 route matching speed.
 
-The repository has three parts:
+The repository has four parts:
 
 - `rattle/src/router.rt` — router core: segment trie, allocation-free matching.
 - `rattle/src/main.rt` — HTTP/1.1 server with 48 application routes and a
   `--route-bench N` benchmark mode.
+- `bench/go-simd/` — raw TCP HTTP/1.1 server in Go using the Go 1.28 `simd`
+  package for byte scanning and static segment comparison.
 - `bench/` — competing Go/Rust servers, raw loadgen, microbenchmarks, the
   `bench/run_bench.sh` script and measurement results.
 
@@ -86,6 +88,23 @@ Final HTTP server hardening:
 - header limit 64 KiB and body limit 1 MiB;
 - shrinking of a large response buffer;
 - `accept` errors with a pause, safe per-connection thread `spawn`.
+
+### go-simd server (`bench/go-simd`)
+
+Raw TCP HTTP/1.1 server in Go (`go.mod` with `go 1.28`, files `main.go`,
+`router.go`, `routes.go`, `resp.go`, `server.go`) with the same 48
+application routes:
+
+- SIMD byte scan for `\r\n\r\n`, `\n`, `' '`, `'?'`, `'/'` via
+  `simd.LoadUint8s` / `simd.LoadUint8sPart`, `Equal` and
+  `Mask8s.Any()` / `TrailingZeros()`.
+- Path segments are split by SIMD `'/'` scanning; static segments of 16 bytes
+  or more are compared with SIMD `Equal().All()`, shorter ones scalar.
+- Allocation-free matching, reusable per-connection buffers and prebuilt
+  responses.
+- Keep-alive and pipelining, `405` + `Allow`, `OPTIONS` (`204`), `HEAD`, JSON
+  responses, header limit 64 KiB, body limit 1 MiB, `400`/`413`/`417`/`431`.
+- No chunked request bodies and no percent-decoding.
 
 ## Architecture and API
 
@@ -181,16 +200,30 @@ ROOT=$PWD bash bench/run_bench.sh
 RUNS=1 RUNS16=1 DURATION=1s WARMUP=500ms OUT=/tmp/bench.txt bash bench/run_bench.sh
 ```
 
-`bench/run_bench.sh` brings up 8 servers one by one on `127.0.0.1:18080`
-(server on CPUs 0-5 with `GOMAXPROCS=6`, loadgen on CPUs 6-11), runs loadgen
-with `c=64` (`RUNS`, default 3) and `c=16` (`RUNS16`, default 2), and writes
-to `$OUT` (default `bench/results-http.txt`, the file is overwritten) the
-loadgen lines and `cpu_ticks_delta`/`cpu_us_per_req` from `/proc/$PID/stat`.
+```bash
+cd bench/go-simd
+GOTOOLCHAIN=local GOPROXY=off GOROOT=/path/to/go-master /path/to/go-master/bin/go build -o bench-server .
+```
+
+The `go-simd` binary is built with Go master (Go >= 1.28, `go1.28-devel_203c30e5`,
+`GOAMD64=v1`) and is ignored in `.gitignore`. On Go master the `simd` package is
+available by default (Go 1.28 SIMD; the installed Go 1.27.5 requires
+`GOEXPERIMENT=simd`).
+
+`bench/run_bench.sh` brings up 9 servers one by one on `127.0.0.1:18080`
+(`rattle`, `go-simd`, `go-gin`, `go-chi`, `go-httprouter`, `go-stdlib`,
+`go-fiber`, `rust-axum`, `rust-actix`; server on CPUs 0-5 with `GOMAXPROCS=6`,
+loadgen on CPUs 6-11), runs loadgen with `c=64` (`RUNS`, default 3) and `c=16`
+(`RUNS16`, default 2), and writes to `$OUT` (default `bench/results-http.txt`,
+the file is overwritten) the loadgen lines and `cpu_ticks_delta`/`cpu_us_per_req`
+from `/proc/$PID/stat`. For `go-simd` the prebuilt
+`bench/go-simd/bench-server` binary is required.
 
 Matching microbenchmark:
 
 ```bash
 ./rattle/server.bin --route-bench 1000000
+./bench/go-simd/bench-server --route-bench 1000000
 ./bench/micro/rust/micro-matchit 1000000
 ./bench/micro/go/micro-go -router httprouter -iterations 1000000
 ./bench/micro/go/micro-go -router chi -iterations 1000000
@@ -201,29 +234,36 @@ Matching microbenchmark:
 
 | Server        | c=64 rps | c=64 p99_us | c=64 cpu_us/req | c=16 rps | c=16 p99_us | c=16 cpu_us/req |
 |---------------|----------|-------------|-----------------|----------|-------------|-----------------|
-| rattle        | 190173   | 1800        | 30.82           | 170309   | 260         | 30.50           |
-| go-fiber      | 155269   | 2285        | 39.02           | 134097   | 310         | 41.73           |
-| rust-actix    | 139429   | 2465        | 47.61           | 121261   | 338         | 52.64           |
-| rust-axum     | 137526   | 1795        | 46.52           | 112615   | 482         | 46.59           |
-| go-gin        | 102888   | 3095        | 64.16           | 96672    | 626         | 65.54           |
-| go-httprouter | 98304    | 3325        | 66.63           | 95404    | 606         | 66.75           |
-| go-chi        | 95955    | 3405        | 67.84           | 90092    | 718         | 67.70           |
-| go-stdlib     | 94055    | 3415        | 70.71           | 86909    | 744         | 70.16           |
+| go-simd       | 166118   | 2185        | 31.043          | 141096   | 368         | 33.874          |
+| rattle        | 163745   | 2335        | 32.426          | 154193   | 296         | 31.774          |
+| go-fiber      | 142438   | 2615        | 41.534          | 120052   | 412         | 45.237          |
+| rust-actix    | 131352   | 2735        | 49.891          | 106504   | 699         | 54.959          |
+| rust-axum     | 116732   | 1840        | 49.757          | 91936    | 576         | 47.637          |
+| go-gin        | 91559    | 3645        | 70.053          | 87657    | 736         | 70.257          |
+| go-httprouter | 91138    | 3715        | 68.958          | 86750    | 752         | 70.874          |
+| go-stdlib     | 85177    | 3965        | 76.244          | 82729    | 766         | 73.448          |
+| go-chi        | 83871    | 4035        | 73.443          | 81557    | 851         | 72.040          |
 
-`errors=0` for all servers.
+`errors=0` for all servers. Sorted by c=64 rps; c=64 medians of 3 runs, c=16
+medians of 2 runs, duration 5 s.
 
 ### Microbenchmark (ns/match)
 
 | Router      | ns/match     |
 |-------------|--------------|
 | Rattle      | ~114–128 (median 114.9) |
+| go-simd     | ~132–150 (median ~136; runs 132.12, 149.84, 135.95) |
 | matchit     | ~145–156 |
 | httprouter  | ~288 |
 | chi         | ~480 |
 | stdlib      | ~900 |
 
 Caveat: the numbers were obtained after all security fixes; the host is
-noisy, results depend on background load and CPU frequencies;
+noisy, results depend on background load and CPU frequencies, and benchmarks
+were not all collected in the same run; compare servers within one run.
+In the previous run Rattle gave 190k/170k rps; in this run all numbers are
+lower due to background load. Rattle is faster in routing and at c=16;
+go-simd is slightly faster at c=64 within noise.
 `cpu_us_per_req` is server CPU time (utime+stime from `/proc/$PID/stat`)
 divided by the number of requests, it depends less on noise than rps.
 
@@ -238,6 +278,8 @@ divided by the number of requests, it depends less on noise than rps.
   backtracking, catchall parameters.
 - `gin-gonic/gin`, `gofiber/fiber`, `actix/actix-web` — HTTP benchmark analogs
   (application frameworks in Go/Rust).
+- Go SIMD experiment: `golang/go` master `simd` package (Go 1.28) — byte
+  scanning and vector equality for `go-simd`.
 
 ## Limitations
 
@@ -249,3 +291,9 @@ divided by the number of requests, it depends less on noise than rps.
 - No streaming response bodies and backpressure; the request body is buffered
   in full.
 - The HTTP server in `main.rt` is a demo: 48 fixed routes, fixed responses.
+- `go-simd` is a benchmark demo raw server: 48 fixed routes, no chunked
+  transfer encoding in requests, no percent-decoding, one goroutine per
+  connection, no TLS/HTTP/2/compression.
+- `go-simd` requires the Go `simd` package from Go master (Go 1.28,
+  `go1.28-devel_203c30e5`); the installed Go 1.27.5 needs
+  `GOEXPERIMENT=simd`.

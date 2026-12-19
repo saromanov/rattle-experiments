@@ -60,6 +60,9 @@ start_server() {
     rattle)
       cmd=(taskset -c "$SERVER_CPUS" env GOMAXPROCS=6 "$ROOT/rattle/server.bin" "$ADDR")
       ;;
+    go-simd)
+      cmd=(taskset -c "$SERVER_CPUS" env GOMAXPROCS=6 "$ROOT/bench/go-simd/bench-server" -addr "$ADDR")
+      ;;
     go-gin)
       cmd=(taskset -c "$SERVER_CPUS" env GOMAXPROCS=6 "$ROOT/bench/go/bench-server" -framework gin -addr "$ADDR")
       ;;
@@ -137,9 +140,14 @@ print("%.3f" % (d * 10000.0 / t) if t else "0")' "${total:-0}" "$ticks")"
   } >>"$OUT"
 }
 
+if [[ ! -x "$ROOT/bench/go-simd/bench-server" ]]; then
+  echo "bench/go-simd/bench-server not found; build it with Go master: cd bench/go-simd && /tmp/opencode/go-master/bin/go build -o bench-server ." >&2
+  exit 1
+fi
+
 : >"$OUT"
 
-for name in rattle go-gin go-chi go-httprouter go-stdlib go-fiber rust-axum rust-actix; do
+for name in rattle go-simd go-gin go-chi go-httprouter go-stdlib go-fiber rust-axum rust-actix; do
   if port_busy; then
     echo "port $ADDR busy before starting $name" >&2
     exit 1
