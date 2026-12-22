@@ -1,0 +1,10 @@
+#[total]
+pub fn answer(x: u32) -> u32
+    requires lower { 100 ≤ x }
+    requires upper { x < 100 }
+    ensures { result ≡ 42 }
+{
+    0
+}
+
+fn main() {}

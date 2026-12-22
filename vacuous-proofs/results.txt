@@ -1,0 +1,46 @@
+<work>/cache/rattleup/vacuity-70069e72fc7cd644/vacuity.bin
+error: `answer` has goals that its tactic doesn't prove
+ --> <work>/singleton/src/main.rt:2:1
+  |
+2 | pub fn answer(x: u32) -> u32
+  | ^
+      this-call : ThisCall
+      args : { x : ℕ; }
+      requires : ⟦lower : 100 ≤ x; upper : x < 101⟧ where x = args.x
+      ranges : { x : args.x < (2 ^ 32); }
+    goal returns, line 7 : ⟦result ≡ 42⟧ where result = 0
+      -- change the statement, or bring in a hypothesis that rules out the values shown — `grind_qf`: the goal does not follow.
+      -- The hypotheses hold, and the goal fails, where it asks for `Rattle.vacuity.contracts.answer-ensures-as-written {𝓁} record {} known.this-call known.args.x 0`, at `known.args.x` = `100`
+    if a goal is false, fix the code, its contract or an invariant
+    otherwise answer each goal in proofs/, like this:
+      from RattleGenerated.Prelude use ThisTarget
+      mod proofs ⦃this_target : ThisTarget⦄ where
+      from Rattle.vacuity.crate.needs use answer-returns-goal
+      pub answer-returns {𝓁} : answer-returns-goal {𝓁}
+      -- A tactic sees inside an `unfoldable` spec only with the line `unfolding NAME` here.
+      answer-returns known = grind_qf
+
+found 1 error
+error: `main` has goals that its tactic doesn't prove
+  --> <work>/caller/src/main.rt:10:1
+   |
+10 | fn main() { let _ = answer(100); }
+   | ^
+      this-call : ThisCall
+      lock_limit : main-lock_limit ≤ this-call.lock_limit
+    goal answer-requires-clause-upper, line 10 : ⟦x < 100⟧ where x = 100
+      -- change the statement, or bring in a hypothesis that rules out the values shown — `grind_qf`: the goal does not follow.
+      -- The hypotheses hold, and the goal fails, where it asks for `Rattle.vacuity.contracts.answer-requires-upper {𝓁} record {} known.this-call 100`, at `known.this-call.lock_limit` = `4294967296`
+    if a goal is false, fix the code, its contract or an invariant
+    otherwise answer each goal in proofs/, like this:
+      from RattleGenerated.Prelude use ThisTarget
+      mod proofs ⦃this_target : ThisTarget⦄ where
+      from Rattle.vacuity.crate.needs use main-answer-requires-clause-upper-goal
+      pub main-answer-requires-clause-upper {𝓁} : main-answer-requires-clause-upper-goal {𝓁}
+      -- A tactic sees inside an `unfoldable` spec only with the line `unfolding NAME` here.
+      main-answer-requires-clause-upper known = grind_qf
+
+found 1 error
+<work>/cache/rattleup/vacuity-880891be87954ca8/vacuity.bin
+<work>/cache/rattleup/vacuity-4088cef7e7e846dd/vacuity.bin
+<work>/cache/rattleup/vacuity-696d0c08d9008ed5/vacuity.bin
